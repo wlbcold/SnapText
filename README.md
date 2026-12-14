@@ -6,18 +6,36 @@
 
 ![用法](docs/usage.png)
 
----
-
-## 一、怎么启动
-
-1. 双击 `SnapText.exe`（第一次会弹出使用说明，点「知道了」）。
-2. 启动后没有主窗口，图标常驻右下角托盘区（可能被折叠在 `^` 里），右键图标有全部菜单。
-3. 想开机自启：托盘图标右键 →「开机自启」打勾。
-
-> 建议：右键 `SnapText.exe` → 发送到 → 桌面快捷方式，之后从桌面启动。
-> 注意 `SnapText.exe` 必须和 `_internal`、`plugins` 两个文件夹放在一起，不能单独拷走。
+⬇️ 直接下载：[**Releases**](https://github.com/wlbcold/SnapText/releases) —— 免安装，解压即用（Windows 10/11 64 位）。
 
 ---
+
+## 一、下载与启动
+
+### 方式 1：下载免安装包（推荐给普通用户）
+
+1. 打开 [Releases](https://github.com/wlbcold/SnapText/releases)，下载最新的 `SnapText-win64-*.zip`。
+2. 解压到任意目录（不要放在 C 盘受保护目录），双击 `SnapText.exe`。
+3. 第一次运行会弹出使用说明，点「知道了」。
+4. 启动后没有主窗口，图标常驻右下角托盘区（可能被折叠在 `^` 里），右键图标有全部菜单。
+5. 想开机自启：托盘图标右键 →「开机自启」打勾。
+
+> 首次运行若弹出蓝色 SmartScreen 提示 → 「更多信息」→「仍要运行」（个人程序没有数字签名）。
+> `SnapText.exe` 必须和 `_internal`、`plugins` 两个文件夹放在一起，**不能单独拷走**。
+> 配置存在 `%APPDATA%\SnapText`，截图默认存 `图片\SnapText`，升级时直接覆盖解压即可，配置不丢。
+
+### 方式 2：从源码运行（开发者）
+
+```bash
+git clone https://github.com/wlbcold/SnapText.git
+cd SnapText
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python run.pyw
+```
+
+需要 Python 3.10+（开发环境是 3.13）、Windows 10/11。打包见文末「从源码构建」。
 
 ## 二、怎么用
 
@@ -251,3 +269,23 @@ xcopy /E /I plugins dist\SnapText\plugins
 - **OCR**：RapidOCR（PP-OCR 模型 + onnxruntime）为主，Windows 自带 OCR 为备；小图自动放大提升小字准确率。
 - **翻译**：多通道自动降级（大模型 → 百度 → Google → MyMemory）。
 - 全程离线识别，只有点「翻译」才会联网。
+
+---
+
+## 八、从源码构建
+
+```bash
+pip install pyinstaller
+pyinstaller SnapText.spec --noconfirm
+```
+
+产物在 `dist/SnapText/`（onedir 模式），把整个文件夹压成 zip 即可分发。
+`SnapText.exe --selftest` 会跑一遍自检（快捷键注册、抓屏、OCR、翻译、二维码、插件），
+结果写到 `%APPDATA%\SnapText\selftest.txt`。
+
+## 九、说明
+
+- 识别引擎：RapidOCR（PP-OCR + onnxruntime，默认）/ Windows 自带 OCR（更轻）
+- 翻译：默认走免费通道（Google / MyMemory），想稳可以在设置里填自己的大模型 API（OpenAI 兼容）
+- 只用系统级快捷键 `RegisterHotKey`，不装任何鼠标钩子，不会卡鼠标
+- 仓库不含构建产物和虚拟环境；发版时把打包好的 zip 传到 Releases
