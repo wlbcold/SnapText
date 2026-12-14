@@ -711,17 +711,46 @@ class CaptureOverlay(QWidget):
             return
         pop.adjustSize()
         pw, ph = pop.width(), pop.height()
+        area = self._visible_area()
         if self._panel and self._panel.isVisible():
             x = self._panel.x()
             y = self._panel.y() - ph - 8
-            if y < 4:
+            if not area.contains(QRect(x, y, pw, ph)):
                 y = self._panel.y() + self._panel.height() + 8
         else:
             x = self._sel.right() - pw
             y = self._sel.bottom() + 10
-        x = max(6, min(self.width() - pw - 6, x))
-        y = max(6, min(self.height() - ph - 6, y))
-        pop.move(int(x), int(y))
+        if not area.contains(QRect(int(x), int(y), pw, ph)):
+            x = self._sel.right() - pw - 10
+            y = self._sel.top() + 10
+        pop.move(int(self._clamp_in(x, pw, area.left(), area.right())),
+                 int(self._clamp_in(y, ph, area.top(), area.bottom())))
+
+    # ------------------------------------------------------------ 可见区域
+    def _visible_area(self) -> QRect:
+        """选区所在的可见屏幕区域（覆盖层本地坐标，已扣掉任务栏）。
+
+        多显示器时虚拟桌面是 L 形/不规则形状，只按覆盖层矩形放工具条会落到
+        「没有任何屏幕」的空洞上，于是看起来被切掉一块。
+        """
+        sel_g = self._sel.translated(self._vrect.topLeft())
+        best, best_hit = None, -1
+        for s in QGuiApplication.screens():
+            inter = s.geometry().intersected(sel_g)
+            hit = max(0, inter.width()) * max(0, inter.height())
+            if hit > best_hit:
+                best, best_hit = s, hit
+        if best is None:
+            return self.rect()
+        g = best.availableGeometry()
+        return QRect(g.translated(-self._vrect.topLeft()))
+
+    @staticmethod
+    def _clamp_in(v: float, size: int, lo: int, hi: int) -> float:
+        """把起点 v 限制在 [lo, hi - size] 内；区域本身比控件还小时贴 lo。"""
+        if hi - size < lo:
+            return lo
+        return max(lo, min(hi - size, v))
 
     def set_tool(self, name: str):
         """切换标注工具（再点一次同一个 = 取消）。"""
@@ -1174,13 +1203,42 @@ class CaptureOverlay(QWidget):
             return
         self._panel.adjustSize()
         pw, ph = self._panel.width(), self._panel.height()
-        x = self._sel.right() - pw + 1
-        y = self._sel.bottom() + 10
-        if y + ph > self.height() - 4:
-            y = self._sel.top() - ph - 10
-        if y < 4:
-            y = self._sel.top() + 10
-        x = max(4, min(self.width() - pw - 4, x))
+        gap = 10
+        area = self._visible_area()
+        sel = self._sel
+        vis = sel.intersected(area)
+        if vis.isNull() or vis.width() < pw // 2 or vis.height() < ph:
+            vis = sel
+
+        right = vis.right() - pw + 1
+        left = vis.left() + 1
+        margin = 8                                   # 贴屏幕边的最小留白
+        outer = area.adjusted(margin, margin, -margin, -margin)
+        cands = [
+            # (需要落在外侧留白内?, x, y)
+            (True, right, vis.bottom() + gap),                        # 选区下方（默认）
+            (True, right, vis.top() - ph - gap),                       # 选区上方
+            (False, vis.right() - pw - gap, vis.bottom() - ph - gap),  # 选区内部右下角
+            (False, vis.right() - pw - gap, vis.top() + gap),          # 选区内部右上角
+            (True, left, vis.bottom() + gap),                          # 下方右对齐放不下时靠左
+        ]
+        x = y = None
+        for need_outer, cx, cy in cands:
+            if need_outer:
+                # 横向允许往回收，纵向不能将就（否则会浮在选区上方/下方很远的位置）
+                fx = self._clamp_in(cx, pw, outer.left(), outer.right())
+                fy = self._clamp_in(cy, ph, outer.top(), outer.bottom())
+                if fy != cy:
+                    continue
+                x, y = fx, fy
+                break
+            r = QRect(int(cx), int(cy), pw, ph)
+            if area.contains(r):
+                x, y = cx, cy
+                break
+        if x is None:      # 选区比工具条还窄/屏幕太小：硬塞进可见区域
+            x = self._clamp_in(right, pw, area.left() + 1, area.right())
+            y = self._clamp_in(vis.bottom() + gap, ph, area.top() + 1, area.bottom())
         self._panel.move(int(x), int(y))
         self._panel.show()
         self._panel.raise_()

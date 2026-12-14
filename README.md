@@ -6,36 +6,18 @@
 
 ![用法](docs/usage.png)
 
-⬇️ 直接下载：[**Releases**](https://github.com/wlbcold/SnapText/releases) —— 免安装，解压即用（Windows 10/11 64 位）。
-
 ---
 
-## 一、下载与启动
+## 一、怎么启动
 
-### 方式 1：下载免安装包（推荐给普通用户）
+1. 双击 `SnapText.exe`（第一次会弹出使用说明，点「知道了」）。
+2. 启动后没有主窗口，图标常驻右下角托盘区（可能被折叠在 `^` 里），右键图标有全部菜单。
+3. 想开机自启：托盘图标右键 →「开机自启」打勾。
 
-1. 打开 [Releases](https://github.com/wlbcold/SnapText/releases)，下载最新的 `SnapText-win64-*.zip`。
-2. 解压到任意目录（不要放在 C 盘受保护目录），双击 `SnapText.exe`。
-3. 第一次运行会弹出使用说明，点「知道了」。
-4. 启动后没有主窗口，图标常驻右下角托盘区（可能被折叠在 `^` 里），右键图标有全部菜单。
-5. 想开机自启：托盘图标右键 →「开机自启」打勾。
+> 建议：右键 `SnapText.exe` → 发送到 → 桌面快捷方式，之后从桌面启动。
+> 注意 `SnapText.exe` 必须和 `_internal`、`plugins` 两个文件夹放在一起，不能单独拷走。
 
-> 首次运行若弹出蓝色 SmartScreen 提示 → 「更多信息」→「仍要运行」（个人程序没有数字签名）。
-> `SnapText.exe` 必须和 `_internal`、`plugins` 两个文件夹放在一起，**不能单独拷走**。
-> 配置存在 `%APPDATA%\SnapText`，截图默认存 `图片\SnapText`，升级时直接覆盖解压即可，配置不丢。
-
-### 方式 2：从源码运行（开发者）
-
-```bash
-git clone https://github.com/wlbcold/SnapText.git
-cd SnapText
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python run.pyw
-```
-
-需要 Python 3.10+（开发环境是 3.13）、Windows 10/11。打包见文末「从源码构建」。
+---
 
 ## 二、怎么用
 
@@ -46,7 +28,7 @@ python run.pyw
 | 按 `Ctrl+Alt+X` | 冻结画面进入框选，自动高亮你当前正在用的窗口 |
 | **单击** | 直接选中整个窗口 |
 | **按住左键拖动** | 自由框选任意区域，松手后选区保留 |
-| 松手后 | 选区旁出现两行工具条：上排 `箭头` `矩形` `椭圆` `画笔` `文字` `马赛克` `序号` `样式` `撤销` `清除`，下排 `复制图片` `保存` `提取文字` `翻译` `取色` `HEX/RGB/HSL` `二维码` `贴图` `搜索` |
+| 松手后 | 选区旁出现两行工具条：上排 `箭头` `矩形` `椭圆` `画笔` `文字` `马赛克` `序号` `样式` `撤销` `清除`，下排 `复制图片` `保存` `提取文字` `翻译` `取色` `HEX/RGB/HSL` `二维码` `贴图` `搜索`（选得很大、或贴着屏幕边角时，工具条会自动挪到选区内部的右下角，始终完整可见） |
 | 拖动选区 / 拉 8 个白色控制点 | 移动、缩放已经框好的区域 |
 | `A` `R` `E` `B` `X` `M` `N` | 切到箭头 / 矩形 / 椭圆 / 画笔 / 文字 / 马赛克 / 序号，然后在选区里拖 |
 | `Ctrl+Z` / `Delete` | 撤销上一个标注 / 清空全部标注 |
@@ -264,27 +246,8 @@ xcopy /E /I plugins dist\SnapText\plugins
 - **唤起**：`RegisterHotKey` 注册系统级组合键（默认 `Ctrl+Alt+X`），Qt 的 native event filter 捕获 `WM_HOTKEY`。不安装任何鼠标钩子，鼠标行为完全不受影响。
 - **选窗口**：唤起时先在**抓屏之前**用 `GetForegroundWindow` 记下你正在用的窗口（显示覆盖层后前台就变成自己了，晚一步只会拿到自己）；鼠标移动超过 5px 后改为 `EnumWindows` 按 z 序找鼠标下的窗口。窗口边界用 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 取真实视觉边界（去掉不可见的拖拽边框）。按进程 exe 路径排除所有 SnapText 自己的窗口，多个实例并存也不会框到自己。
 - **截图**：`QScreen.grabWindow` 按显示器逐个抓取后拼接成整张虚拟桌面，框选时直接从原图裁剪，保留物理像素原始分辨率；高 DPI 下按 scale 换算窗口矩形。
+- **工具条落点**：多显示器的虚拟桌面常常是 L 形（各屏分辨率、起始坐标都不一样），只按覆盖层矩形摆工具条会落到"没有任何屏幕"的空洞上，看起来就被切成两半。现在先找出与选区重叠面积最大的那块屏幕的 `availableGeometry`（已扣任务栏），再依次尝试「选区下方 → 上方 → 选区内部右下角 → 内部右上角」，取第一个能完整放下且留 8px 边距的位置，保证工具条永远整块可见。
 - **取色**：直接从原图取像素，HEX / RGB / HSL 三种表达，可复制并记住上次格式。
 - **OCR**：RapidOCR（PP-OCR 模型 + onnxruntime）为主，Windows 自带 OCR 为备；小图自动放大提升小字准确率。
 - **翻译**：多通道自动降级（大模型 → 百度 → Google → MyMemory）。
 - 全程离线识别，只有点「翻译」才会联网。
-
----
-
-## 八、从源码构建
-
-```bash
-pip install pyinstaller
-pyinstaller SnapText.spec --noconfirm
-```
-
-产物在 `dist/SnapText/`（onedir 模式），把整个文件夹压成 zip 即可分发。
-`SnapText.exe --selftest` 会跑一遍自检（快捷键注册、抓屏、OCR、翻译、二维码、插件），
-结果写到 `%APPDATA%\SnapText\selftest.txt`。
-
-## 九、说明
-
-- 识别引擎：RapidOCR（PP-OCR + onnxruntime，默认）/ Windows 自带 OCR（更轻）
-- 翻译：默认走免费通道（Google / MyMemory），想稳可以在设置里填自己的大模型 API（OpenAI 兼容）
-- 只用系统级快捷键 `RegisterHotKey`，不装任何鼠标钩子，不会卡鼠标
-- 仓库不含构建产物和虚拟环境；发版时把打包好的 zip 传到 Releases
