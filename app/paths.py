@@ -27,8 +27,22 @@ def log_file() -> Path:
 
 
 def plugins_dir() -> Path:
+    """插件目录：exe 旁边的 plugins/（源码运行 = 项目里的 plugins/）。
+
+    打包后内置插件（贴图、搜索）先随包放在 _internal/plugins，
+    首次运行会把它们拷到 exe 旁边的 plugins/，方便用户直接看见 / 修改。
+    """
     d = app_root() / "plugins"
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        bundled = app_root() / "_internal" / "plugins"
+        if bundled.is_dir() and not any(d.glob("*.py")):
+            import shutil
+
+            for f in bundled.glob("*.py"):
+                shutil.copy2(f, d / f.name)
+    except Exception:
+        pass
     return d
 
 
