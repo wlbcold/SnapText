@@ -20,7 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 from .hotkey import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, vk_name
-from .theme import ACCENT, BORDER, FONT_FAMILY, PANEL, SUB, TEXT
+from .theme import (
+    ACCENT, FONT_FAMILY, PANEL_DEFAULT, TEXT, css_rgb, panel_palette,
+)
 from .winutil import foreground_window_rect, window_at
 
 log = logging.getLogger("snaptext")
@@ -306,6 +308,9 @@ class _ToolPanel(QWidget):
         super().__init__(overlay)
         self.overlay = overlay
         self.tool_btns = {}
+        # 配色跟随设置里的「工具条外观」：亮色背景自动配深色字
+        self.pal = panel_palette(overlay.cfg.get("ui.panel_color", PANEL_DEFAULT),
+                                 overlay.cfg.get("ui.panel_alpha", 96))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 4, 8, 4)
@@ -364,7 +369,7 @@ class _ToolPanel(QWidget):
     def _sep(self, lay):
         s = QWidget(self)
         s.setFixedSize(1, 14)
-        s.setStyleSheet(f"background:{BORDER};")
+        s.setStyleSheet(f"background:{css_rgb(self.pal['sep'])};")
         lay.addWidget(s)
 
     def _btn(self, lay, text, key, accent=False, tip=""):
@@ -372,12 +377,13 @@ class _ToolPanel(QWidget):
         b.setText(text)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setToolTip(tip)
-        color = ACCENT if accent else TEXT
+        color = self.pal["accent"] if accent else self.pal["text"]
         b.setStyleSheet(
             f"QToolButton {{ background:transparent; border:none; border-radius:5px;"
-            f" padding:3px 8px; color:{color}; font-size:13px;"
+            f" padding:3px 8px; color:{css_rgb(color)}; font-size:13px;"
             f" font-weight:{'600' if accent else '400'}; }}"
-            f"QToolButton:hover {{ background:#343A44; }}"
+            f"QToolButton:hover {{ background:{css_rgb(self.pal['hover'])};"
+            f" color:{css_rgb(self.pal['hover_text'])}; }}"
         )
         if key:
             b.clicked.connect(lambda _c=False, k=key: self.overlay.on_panel_action(k))
@@ -394,14 +400,16 @@ class _ToolPanel(QWidget):
     def _style_tool(self, b: QToolButton, active: bool):
         if active:
             b.setStyleSheet(
-                "QToolButton { background:rgba(76,141,255,0.24); border:none; border-radius:5px;"
-                " padding:3px 8px; color:#BBD4FF; font-size:13px; font-weight:600; }"
-                "QToolButton:hover { background:rgba(76,141,255,0.34); }")
+                f"QToolButton {{ background:{css_rgb(self.pal['active_bg'])}; border:none;"
+                f" border-radius:5px; padding:3px 8px; color:{css_rgb(self.pal['active_text'])};"
+                f" font-size:13px; font-weight:600; }}"
+                f"QToolButton:hover {{ background:{css_rgb(self.pal['active_bg'])}; }}")
         else:
             b.setStyleSheet(
-                "QToolButton { background:transparent; border:none; border-radius:5px;"
-                " padding:3px 8px; color:#9BA3AF; font-size:13px; }"
-                "QToolButton:hover { background:#343A44; color:#E8EAEE; }")
+                f"QToolButton {{ background:transparent; border:none; border-radius:5px;"
+                f" padding:3px 8px; color:{css_rgb(self.pal['sub'])}; font-size:13px; }}"
+                f"QToolButton:hover {{ background:{css_rgb(self.pal['hover'])};"
+                f" color:{css_rgb(self.pal['hover_text'])}; }}")
 
     def set_active_tool(self, name: str):
         for k, b in self.tool_btns.items():
@@ -412,8 +420,8 @@ class _ToolPanel(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         path = QPainterPath()
         path.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
-        p.fillPath(path, QColor(26, 29, 35, 250))
-        p.setPen(QPen(QColor(255, 255, 255, 40), 1))
+        p.fillPath(path, self.pal["bg"])
+        p.setPen(QPen(self.pal["border"], 1))
         p.drawPath(path)
         p.end()
 
@@ -439,6 +447,155 @@ class _ToolPanel(QWidget):
         self.style_btn.setToolTip(
             f"标注样式：{c.name().upper()} · 线宽 {self.overlay.anno_width()} · "
             f"字号 {self.overlay.anno_text_size()}")
+
+
+class _MagnifierHud(QWidget):
+    """放大镜 + 色值气泡。
+
+    单独做成子控件，是因为父控件的 paintEvent 画出来的东西一定被子控件（工具条）压住，
+    之前"选中的颜色被工具条挡住"就是这个原因。做成子控件后再 raise_() 就能永远在最上层，
+    而且只重绘这一小块，比整屏重绘省事。
+    """
+
+    RADIUS = 58
+    ZOOM = 7.0
+
+    def __init__(self, overlay: "CaptureOverlay"):
+        super().__init__(overlay)
+        self.ov = overlay
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._origin = QPoint(0, 0)
+        self._cx = self._cy = 0
+        self._color = QColor("#000000")
+        self._label = ""
+        self._hint = ""
+        self._tw, self._th, self._hh = 120.0, 18.0, 16.0
+        self.pal = panel_palette(overlay.cfg.get("ui.panel_color", PANEL_DEFAULT),
+                                overlay.cfg.get("ui.panel_alpha", 96))
+        self.hide()
+
+    # ---- 位置与内容
+    def sync(self, pos: QPoint):
+        ov = self.ov
+        if ov._closed or not ov.cfg.get("capture.magnifier", True) or ov._tool:
+            self.hide()
+            return
+        r = self.RADIUS
+        w, h = ov.width(), ov.height()
+
+        self._color = ov._pixel_color(pos)
+        self._label = ov.color_text(self._color)
+        self._hint = "C 复制颜色 · F 换格式"
+
+        fm = QFontMetricsF(QFont("Consolas", 9 if ov.color_format() != "hsl" else 8))
+        fm_hint = QFontMetricsF(QFont(FONT_FAMILY, 8))
+        self._th = fm.height()
+        self._hh = fm_hint.height() + 2
+        tw = max(fm.horizontalAdvance(self._label),
+                 fm_hint.horizontalAdvance(self._hint)) + 44
+        self._tw = tw
+        box_w = int(max(2 * r, tw + 8))
+        box_h = int(2 * r + 6 + self._th + self._hh + 8)
+
+        # 依次试着放在 右下 / 左下 / 右上 / 左上，挑第一个既不超出屏幕、也不压住工具条的
+        panel = QRect()
+        if ov._panel is not None and ov._panel.isVisible():
+            panel = ov._panel.geometry()
+        gap = 26
+        cands = [
+            (pos.x() + gap + r, pos.y() + gap + r),
+            (pos.x() - gap - r, pos.y() + gap + r),
+            (pos.x() + gap + r, pos.y() - gap - r),
+            (pos.x() - gap - r, pos.y() - gap - r),
+        ]
+        chosen = None
+        for cx, cy in cands:
+            box = QRect(int(cx - box_w / 2), int(cy - r), box_w, box_h)
+            if box.left() < 2 or box.top() < 2 or box.right() > w - 2 or box.bottom() > h - 2:
+                continue
+            if not panel.isNull() and box.intersects(panel):
+                continue
+            chosen = (cx, cy, box)
+            break
+        if chosen is None:      # 实在挤不开：还放右下，然后夹进屏幕（会压在工具条上，但至少看得见）
+            cx, cy = cands[0]
+            cx = max(r + 4, min(w - r - 4, cx))
+            cy = max(r + 4, min(h - r - 4, cy))
+            box = QRect(int(cx - box_w / 2), int(cy - r), box_w, box_h)
+            box.moveLeft(max(0, min(w - box_w, box.left())))
+            box.moveTop(max(0, min(h - box_h, box.top())))
+            chosen = (cx, cy, box)
+        cx, cy, box = chosen
+
+        self._cx, self._cy = cx, cy
+        if self.geometry() != box:
+            self.setGeometry(box)
+        self._origin = QPoint(box.left(), box.top())
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.update()
+
+    # ---- 绘制
+    def paintEvent(self, _ev):
+        ov = self.ov
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.translate(-self._origin.x(), -self._origin.y())
+        r = self.RADIUS
+        cx, cy = self._cx, self._cy
+        span = r * 2 / self.ZOOM
+        circle = QRect(int(cx - r), int(cy - r), r * 2, r * 2)
+
+        src = QRectF((cx - span / 2) * ov._scale, (cy - span / 2) * ov._scale,
+                     span * ov._scale, span * ov._scale)
+        p.save()
+        path = QPainterPath()
+        path.addEllipse(QRectF(circle))
+        p.setClipPath(path)
+        p.fillRect(circle, QColor(16, 18, 22))
+        p.drawImage(QRectF(circle), ov._img, src)
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        step = circle.width() / max(1.0, span)
+        i = 0
+        while i * step < circle.width():
+            x = circle.left() + i * step
+            p.drawLine(int(x), circle.top(), int(x), circle.bottom())
+            p.drawLine(circle.left(), int(circle.top() + i * step),
+                       circle.right(), int(circle.top() + i * step))
+            i += 1
+        p.restore()
+
+        p.setPen(QPen(QColor(255, 255, 255, 150), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(circle))
+        p.setPen(QPen(QColor(ACCENT), 1))
+        p.drawLine(cx - 7, cy, cx + 7, cy)
+        p.drawLine(cx, cy - 7, cx, cy + 7)
+
+        # 色值气泡（背景色跟随设置里的工具条颜色；提示文字也放进去，免得糊在桌面内容上）
+        tw, th, hh = self._tw, self._th, self._hh
+        box = QRectF(cx - tw / 2, cy + r + 6, tw, th + hh + 8)
+        path2 = QPainterPath()
+        path2.addRoundedRect(box, 5, 5)
+        p.fillPath(path2, self.pal["bg"])
+        p.setPen(QPen(self.pal["border"], 1))
+        p.drawPath(path2)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._color)
+        p.drawRoundedRect(QRectF(box.left() + 8, box.top() + 5 + th / 2 - 6, 12, 12), 2, 2)
+        p.setFont(QFont("Consolas", 9 if ov.color_format() != "hsl" else 8))
+        p.setPen(self.pal["text"])
+        p.drawText(QRectF(box.left() + 26, box.top() + 4, tw - 32, th),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._label)
+        p.setFont(QFont(FONT_FAMILY, 8))
+        p.setPen(self.pal["sub"])
+        p.drawText(QRectF(box.left() + 10, box.top() + 4 + th, tw - 16, hh),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._hint)
+        p.end()
 
 
 class CaptureOverlay(QWidget):
@@ -499,6 +656,9 @@ class CaptureOverlay(QWidget):
             self._panel = _ToolPanel(self, self._plugins)
             self._panel.update_style_dot()
             self._panel.hide()
+
+        # 放大镜 + 色值气泡：独立子控件，保证压在工具条上面
+        self._mag = _MagnifierHud(self)
 
         # 初始：自动选中当前活动窗口（例如你刚在 WorkBuddy 里按的快捷键）
         # focus_rect 由 main 在「抓屏之前」取好：抓屏/显示覆盖层都会改变前台窗口，
@@ -761,6 +921,7 @@ class CaptureOverlay(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor if self._tool
                        else Qt.CursorShape.ArrowCursor)
         self.update()
+        self._sync_magnifier()
 
     def undo_anno(self):
         if self._draft:
@@ -978,9 +1139,11 @@ class CaptureOverlay(QWidget):
         if self._panel:
             self._panel.update_format_text()
         self.update()
+        self._sync_magnifier()
 
     # ------------------------------------------------------------ 窗口探测
     def _refresh_hover(self):
+        self._sync_magnifier()
         if self._mode in ("drag", "press") or self._closed:
             return
         if not self.cfg.get("capture.detect_window", True):
@@ -1056,7 +1219,10 @@ class CaptureOverlay(QWidget):
         self.update()
 
     def mouseMoveEvent(self, ev):
-        pos = ev.position().toPoint()
+        self._move_to(ev.position().toPoint(), ev)
+        self._sync_magnifier()
+
+    def _move_to(self, pos: QPoint, ev):
         if self._fg_hold and (ev.globalPosition().toPoint()
                               - self._wake_pos).manhattanLength() > FG_HOLD_SLOP:
             self._fg_hold = False
@@ -1130,6 +1296,7 @@ class CaptureOverlay(QWidget):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._place_panel()
         self.update()
+        self._sync_magnifier()
 
     def _clamp_sel(self):
         r = self.rect()
@@ -1245,6 +1412,9 @@ class CaptureOverlay(QWidget):
         self._panel.update_format_text()
         self._panel.update_style_dot()
         self._place_style_popup()
+        mag = getattr(self, "_mag", None)
+        if mag is not None:
+            mag.raise_()      # 放大镜/色值气泡永远压在工具条上面
 
     def on_panel_action(self, key: str):
         if key == "cancel":
@@ -1372,11 +1542,13 @@ class CaptureOverlay(QWidget):
             self._hint(p)
         if self._mode == "drag":
             self._crosshair(p, self.local_cursor())
-
-        # 用标注工具时不画放大镜，免得挡住正在画的地方
-        if not self._tool:
-            self._magnifier(p, self.local_cursor())
         p.end()
+
+    def _sync_magnifier(self):
+        """放大镜是独立子控件，位置/内容跟着鼠标走（这样才不会被工具条挡住）。"""
+        if self._mag is None:
+            return
+        self._mag.sync(self.local_cursor())
 
     def _bright(self, p: QPainter, rect: QRect):
         src = QRect(int(rect.x() * self._scale), int(rect.y() * self._scale),
@@ -1447,73 +1619,6 @@ class CaptureOverlay(QWidget):
         except Exception:
             pass
         return self.rect()
-
-    def _magnifier(self, p: QPainter, pos: QPoint):
-        if not self.cfg.get("capture.magnifier", True):
-            return
-        color = self._pixel_color(pos)
-        radius, zoom = 58, 7.0
-        span = radius * 2 / zoom
-
-        cx = pos.x() + 26 + radius
-        cy = pos.y() + 26 + radius
-        if cx + radius > self.width() - 8:
-            cx = pos.x() - 26 - radius
-        if cy + radius > self.height() - 8:
-            cy = pos.y() - 26 - radius - 26
-        cx = max(radius + 8, min(self.width() - radius - 8, cx))
-        cy = max(radius + 8, min(self.height() - radius - 8, cy))
-        circle = QRect(int(cx - radius), int(cy - radius), radius * 2, radius * 2)
-
-        src = QRectF((pos.x() - span / 2) * self._scale, (pos.y() - span / 2) * self._scale,
-                     span * self._scale, span * self._scale)
-        p.save()
-        path = QPainterPath()
-        path.addEllipse(QRectF(circle))
-        p.setClipPath(path)
-        p.fillRect(circle, QColor(16, 18, 22))
-        p.drawImage(QRectF(circle), self._img, src)
-        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
-        step = circle.width() / max(1.0, span)
-        i = 0
-        while i * step < circle.width():
-            x = circle.left() + i * step
-            p.drawLine(int(x), circle.top(), int(x), circle.bottom())
-            p.drawLine(circle.left(), int(circle.top() + i * step),
-                       circle.right(), int(circle.top() + i * step))
-            i += 1
-        p.restore()
-
-        p.setPen(QPen(QColor(255, 255, 255, 150), 2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QRectF(circle))
-        p.setPen(QPen(QColor(ACCENT), 1))
-        p.drawLine(cx - 7, cy, cx + 7, cy)
-        p.drawLine(cx, cy - 7, cx, cy + 7)
-
-        # 颜色值
-        label = self.color_text(color)
-        p.setFont(QFont("Consolas", 9 if self.color_format() != "hsl" else 8))
-        fm = p.fontMetrics()
-        tw = fm.horizontalAdvance(label) + 42
-        th = fm.height() + 9
-        box = QRectF(cx - tw / 2, cy + radius + 6, tw, th)
-        path2 = QPainterPath()
-        path2.addRoundedRect(box, 4, 4)
-        p.fillPath(path2, QColor(18, 20, 25, 235))
-        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
-        p.drawPath(path2)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(color)
-        p.drawRoundedRect(QRectF(box.left() + 6, box.top() + th / 2 - 6, 12, 12), 2, 2)
-        p.setPen(QColor(TEXT))
-        p.drawText(box.adjusted(24, 0, 0, 0), Qt.AlignmentFlag.AlignCenter, label)
-        p.setPen(QColor(SUB))
-        p.drawText(QRectF(box.left(), box.bottom() + 2, tw, 16),
-                   Qt.AlignmentFlag.AlignCenter, "C 复制颜色 · F 换格式")
-
-        if self._panel and self._mode == "selected":
-            self._panel.update_color_text(self.color_text(color))
 
     def closeEvent(self, ev):
         self._tick.stop()

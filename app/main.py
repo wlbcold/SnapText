@@ -349,7 +349,7 @@ class SnapTextApp(QObject):
             return None
 
     def pin_image(self, image: QImage):
-        win = PinWindow(image)
+        win = PinWindow(image, cfg=self.cfg)
         self._pins.append(win)
         win.destroyed.connect(
             lambda _o=None, w=win: self._pins.remove(w) if w in self._pins else None)

@@ -23,6 +23,77 @@ def ui_font(size=9, weight=QFont.Weight.Normal):
     return f
 
 
+# ---------------------------------------------------------------- 工具条配色
+PANEL_DEFAULT = "#1A1D23"
+
+
+def _luminance(c: QColor) -> float:
+    """感知亮度（0~255），用来决定上面配深色字还是浅色字。"""
+    return 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+
+
+def _rel_luma(c: QColor) -> float:
+    """WCAG 相对亮度，算对比度用（比上面的平均亮度准，尤其对饱和色）。"""
+    def f(v: int) -> float:
+        v = v / 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * f(c.red()) + 0.7152 * f(c.green()) + 0.0722 * f(c.blue())
+
+
+def contrast(a: QColor, b: QColor) -> float:
+    """两个颜色的对比度（1~21），值越大越清楚。"""
+    la, lb = _rel_luma(a), _rel_luma(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _mix(a: QColor, b: QColor, t: float) -> QColor:
+    """a 往 b 靠 t（0~1）。"""
+    t = max(0.0, min(1.0, t))
+    return QColor(int(a.red() + (b.red() - a.red()) * t),
+                  int(a.green() + (b.green() - a.green()) * t),
+                  int(a.blue() + (b.blue() - a.blue()) * t))
+
+
+def panel_palette(bg_hex: str = PANEL_DEFAULT, alpha_pct: int = 96) -> dict:
+    """按背景色推一整套工具条配色：文字、次要文字、强调色、悬停色、描边。
+
+    用对比度挑字色，而不是简单地看亮不亮 —— 饱和的中间色（比如亮蓝）上
+    白字最清楚，但按"亮度阈值"会误判成浅底配灰字，看起来糊成一片。
+    """
+    bg = QColor(bg_hex if QColor(bg_hex).isValid() else PANEL_DEFAULT)
+    alpha = int(max(0.55, min(1.0, alpha_pct / 100.0)) * 255)
+
+    light_fg = QColor(TEXT)          # #E8EAEE
+    dark_fg = QColor("#15181D")
+    fg = light_fg if contrast(light_fg, bg) >= contrast(dark_fg, bg) else dark_fg
+    light_bg = fg is dark_fg or fg == dark_fg
+
+    accent = QColor(ACCENT)
+    if contrast(accent, bg) < 2.8:
+        accent = QColor("#0A4FB5") if light_bg else QColor("#FFFFFF")
+
+    return {
+        "bg": QColor(bg.red(), bg.green(), bg.blue(), alpha),
+        "text": fg,
+        "sub": _mix(fg, bg, 0.34),
+        "accent": accent,
+        "hover": QColor(0, 0, 0, 26) if light_bg else QColor(255, 255, 255, 34),
+        "hover_text": fg,
+        "border": QColor(0, 0, 0, 60) if light_bg else QColor(255, 255, 255, 48),
+        "sep": QColor(0, 0, 0, 70) if light_bg else QColor(255, 255, 255, 58),
+        "active_bg": QColor(accent.red(), accent.green(), accent.blue(), 58),
+        "active_text": accent,
+    }
+
+
+def css_rgb(c: QColor) -> str:
+    if c.alpha() >= 255:
+        return f"rgb({c.red()},{c.green()},{c.blue()})"
+    return f"rgba({c.red()},{c.green()},{c.blue()},{c.alpha() / 255:.3f})"
+
+
 STYLE = f"""
 * {{ font-family: "{FONT_FAMILY}", "Segoe UI", sans-serif; }}
 QWidget {{ color: {TEXT}; font-size: 13px; }}

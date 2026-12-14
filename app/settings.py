@@ -3,7 +3,7 @@ import copy
 import logging
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QKeyEvent
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea,
@@ -16,7 +16,9 @@ from .hotkey import (
 )
 from .ocr import available_languages
 from .paths import data_dir, plugins_dir
-from .theme import ACCENT, OK, SUB, WARN, enable_dark_titlebar
+from .theme import (
+    ACCENT, OK, PANEL_DEFAULT, SUB, WARN, css_rgb, enable_dark_titlebar, panel_palette,
+)
 
 log = logging.getLogger("snaptext")
 
@@ -184,6 +186,42 @@ class HotkeyEdit(QWidget):
         return bool(self.mods()) and bool(self._vk)
 
 
+class _PanelPreview(QWidget):
+    """设置里的迷你工具条预览：跟着背景色 / 不透明度实时变。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.set_palette_colors(PANEL_DEFAULT, 96)
+
+    def set_palette_colors(self, bg: str, alpha: int):
+        self.pal = panel_palette(bg, alpha)
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self.rect().adjusted(0, 2, 0, -2)
+        path = QPainterPath()
+        path.addRoundedRect(r, 8, 8)
+        p.fillPath(path, self.pal["bg"])
+        p.setPen(QPen(self.pal["border"], 1))
+        p.drawPath(path)
+
+        p.setFont(QFont("Microsoft YaHei UI", 9))
+        fm = p.fontMetrics()
+        x = r.left() + 12
+        for text, key in (("箭头", "sub"), ("矩形", "sub"), ("文字", "sub")):
+            p.setPen(self.pal[key])
+            p.drawText(x, r.top() + 21, text)
+            x += fm.horizontalAdvance(text) + 16
+        x += 6
+        for text, key in (("复制图片", "accent"), ("提取文字", "accent"), ("保存", "text")):
+            p.setPen(self.pal[key])
+            p.drawText(x, r.top() + 21, text)
+            x += fm.horizontalAdvance(text) + 18
+        p.end()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, app):
         super().__init__(None)
@@ -305,8 +343,43 @@ class SettingsDialog(QDialog):
         f4a.addRow("", note4a)
         lay.addWidget(g4a)
 
-        # 5 OCR
-        g4 = QGroupBox("5. 文字识别")
+        # 5 工具条外观
+        g4b = QGroupBox("5. 工具条外观")
+        f4b = QFormLayout(g4b)
+        self.panel_color = QColor(self.cfg.get("ui.panel_color", "#1A1D23"))
+        if not self.panel_color.isValid():
+            self.panel_color = QColor("#1A1D23")
+        self.panel_color_btn = QPushButton()
+        self.panel_color_btn.setFixedWidth(160)
+        self.panel_color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.panel_color_btn.setToolTip("点一下换颜色，文字会自动换成看得清的深浅色")
+        self.panel_color_btn.clicked.connect(self._pick_panel_color)
+        b_panel_default = QPushButton("默认")
+        b_panel_default.setToolTip("回到原来的深灰色")
+        b_panel_default.clicked.connect(self._reset_panel_color)
+        holder_pc = QWidget()
+        row_pc = QHBoxLayout(holder_pc)
+        row_pc.setContentsMargins(0, 0, 0, 0)
+        row_pc.setSpacing(8)
+        row_pc.addWidget(self.panel_color_btn)
+        row_pc.addWidget(b_panel_default)
+        row_pc.addStretch(1)
+        f4b.addRow("背景色：", holder_pc)
+        self.panel_alpha_slider, self.panel_alpha_label = self._anno_slider(
+            f4b, "不透明度：", 55, 100, self.cfg.get("ui.panel_alpha", 96), " %")
+        self.panel_alpha_slider.setToolTip("越低越透，能看见后面的画面")
+        self.panel_preview = self._panel_preview()
+        f4b.addRow("预览：", self.panel_preview)
+        self.panel_alpha_slider.valueChanged.connect(self._paint_panel_preview)
+        note4b = QLabel("只影响框选时的工具条和取色气泡（放大镜下面的色值小窗），"
+                        "设置窗口本身不受影响。背景选浅色时文字会自动变深色。")
+        note4b.setObjectName("hint")
+        note4b.setWordWrap(True)
+        f4b.addRow("", note4b)
+        lay.addWidget(g4b)
+
+        # 6 OCR
+        g4 = QGroupBox("6. 文字识别")
         f4 = QFormLayout(g4)
         from .ocr import rapid_available, windows_available
 
@@ -335,7 +408,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(g4)
 
         # 5 翻译
-        g5 = QGroupBox("6. 翻译")
+        g5 = QGroupBox("7. 翻译")
         f5 = QFormLayout(g5)
         self.provider_combo = QComboBox()
         for k, text in PROVIDERS:
@@ -367,7 +440,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(g5)
 
         # 6 其它
-        g6 = QGroupBox("7. 保存与启动")
+        g6 = QGroupBox("8. 保存与启动")
         f6 = QFormLayout(g6)
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -391,7 +464,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(g6)
 
         # 7 插件
-        g7 = QGroupBox("8. 扩展插件")
+        g7 = QGroupBox("9. 扩展插件")
         v7 = QVBoxLayout(g7)
         self.plugin_list = QListWidget()
         self.plugin_list.setMaximumHeight(110)
@@ -458,6 +531,15 @@ class SettingsDialog(QDialog):
             except Exception:
                 slider.setValue(dflt)
         self.cb_outline.setChecked(bool(c.get("annotate.text_outline", True)))
+
+        pc = QColor(c.get("ui.panel_color", PANEL_DEFAULT))
+        self.panel_color = pc if pc.isValid() else QColor(PANEL_DEFAULT)
+        try:
+            self.panel_alpha_slider.setValue(int(c.get("ui.panel_alpha", 96)))
+        except Exception:
+            self.panel_alpha_slider.setValue(96)
+        self._paint_panel_preview()
+
         self.save_edit.setText(c.get("save_dir") or "")
         self._select(self.engine_combo, c.get("ocr.engine", "auto"))
         self._select(self.lang_combo, c.get("ocr.lang", "auto"))
@@ -502,6 +584,44 @@ class SettingsDialog(QDialog):
         row.setContentsMargins(0, 0, 0, 0)
         form.addRow(label, holder)
         return s, v
+
+    def _panel_preview(self):
+        """一条迷你工具条，实时显示当前背景色 / 不透明度下的效果。"""
+        w = _PanelPreview(self)
+        w.setFixedSize(300, 56)
+        return w
+
+    def _paint_panel_preview(self, *_):
+        if getattr(self, "panel_preview", None) is not None:
+            self.panel_preview.set_palette_colors(
+                self.panel_color.name().upper(), int(self.panel_alpha_slider.value()))
+        self._paint_panel_color_btn()
+
+    def _paint_panel_color_btn(self):
+        c = self.panel_color
+        lum = (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) / 255
+        fg = "#101216" if lum > 0.6 else "#FFFFFF"
+        self.panel_color_btn.setText(c.name().upper())
+        self.panel_color_btn.setStyleSheet(
+            f"QPushButton {{ background:{c.name()}; color:{fg};"
+            f" border:1px solid rgba(255,255,255,0.25); border-radius:6px;"
+            f" padding:4px 10px; font-family:Consolas; font-size:12px; font-weight:600; }}"
+            f"QPushButton:hover {{ border:1px solid #FFFFFF; }}")
+
+    def _pick_panel_color(self):
+        dlg = QColorDialog(self.panel_color, self)
+        dlg.setWindowTitle("工具条背景色")
+        dlg.setOption(QColorDialog.ColorDialogOption.ShowAlphaChannel, False)
+        if dlg.exec():
+            c = dlg.currentColor()
+            if c.isValid():
+                self.panel_color = c
+                self._paint_panel_preview()
+
+    def _reset_panel_color(self):
+        self.panel_color = QColor(PANEL_DEFAULT)
+        self.panel_alpha_slider.setValue(96)
+        self._paint_panel_preview()
 
     def _paint_color_btn(self):
         c = self.anno_color
@@ -567,6 +687,8 @@ class SettingsDialog(QDialog):
         c.set("annotate.text_size", int(self.anno_text_slider.value()))
         c.set("annotate.mosaic_block", int(self.anno_mosaic_slider.value()))
         c.set("annotate.text_outline", self.cb_outline.isChecked())
+        c.set("ui.panel_color", self.panel_color.name().upper())
+        c.set("ui.panel_alpha", int(self.panel_alpha_slider.value()))
         c.set("save_dir", self.save_edit.text().strip())
         c.set("ocr.engine", self.engine_combo.currentData())
         c.set("ocr.lang", self.lang_combo.currentData())

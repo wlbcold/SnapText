@@ -96,7 +96,23 @@ class HelpDialog(QDialog):
         <p style="color:{TEXT}">
           框选时鼠标旁有放大镜和色值；按 <b>C</b> 复制鼠标处颜色，按 <b>F</b> 在
           <b>HEX / RGB / HSL</b> 之间切换，工具条上「取色」按钮复制选区中心颜色。
-          取色不会关闭选区，可以连续取多个点。
+          取色不会关闭选区，可以连续取多个点。色值小窗会自动躲开工具条，
+          实在挤不开也会盖在最上层，不会被挡掉。
+        </p>
+
+        <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">工具条颜色</div>
+        <p style="color:{TEXT}">
+          设置 →「5. 工具条外观」可以换工具条和色值小窗的背景色（深浅都行，文字会自动反色），
+          还能调不透明度，让后面的画面透出来一点。
+        </p>
+
+        <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">贴图</div>
+        <p style="color:{TEXT}">
+          点工具条上的「贴图」把选区钉在屏幕最上层（截多段代码对照着看很方便）：<br>
+          <b>滚轮</b>缩放（中间会显示百分比）　·　<b>Ctrl / Shift + 滚轮</b> 调不透明度　·
+          <b>右下角</b>拖拽等比缩放<br>
+          <b>右键</b>：复制图片 / 另存为 / 25%·50%·100%·200% / 适应屏幕 / 不透明度 / 始终置顶 / 关闭<br>
+          <b>双击</b> 或 <b>Esc</b> 关掉　·　<b>Ctrl+C</b> 复制　·　<b>Ctrl+S</b> 另存为
         </p>
 
         <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">选区层快捷键</div>

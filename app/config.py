@@ -46,6 +46,13 @@ DEFAULTS = {
     },
     "ui": {
         "sound": False,           # 完成时播放提示音
+        "panel_color": "#1A1D23", # 选区工具条 / 放大镜色值气泡的背景色
+        "panel_alpha": 96,        # 工具条背景不透明度（55~100）
+    },
+    "pin": {
+        "opacity": 100,           # 贴图不透明度（20~100）
+        "on_top": True,           # 贴图默认置顶
+        "border": True,           # 贴图显示细边框 + 右下角缩放手柄
     },
     "startup": False,             # 开机自启
     "history_limit": 30,

@@ -8,7 +8,7 @@ from app.pin_window import PinWindow
 META = {
     "id": "pin",
     "name": "贴图",
-    "tip": "把选区固定在屏幕最上层：拖动移动，滚轮缩放，双击关闭",
+    "tip": "把选区钉在屏幕上：拖动移动 · 滚轮缩放 · Ctrl+滚轮调透明度 · 右键更多",
     "order": 10,
 }
 
@@ -16,6 +16,6 @@ _keep = []  # 防止窗口被回收
 
 
 def run(ctx):
-    win = PinWindow(ctx.image)
+    win = PinWindow(ctx.image, cfg=ctx.cfg)
     _keep.append(win)
     win.destroyed.connect(lambda: _keep.remove(win) if win in _keep else None)
