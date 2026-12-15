@@ -118,7 +118,8 @@ class HelpDialog(QDialog):
         <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">选区层快捷键</div>
         <p style="color:{TEXT}">
           <b>回车</b> / <b>Ctrl+C</b> 复制图片　·　<b>Ctrl+S</b> 保存　·　<b>T</b> 翻译　·
-          <b>C</b> 复制颜色　·　<b>F</b> 换颜色格式　·　<b>S</b> 标注样式　·　<b>Esc</b> 取消
+          <b>C</b> 复制颜色　·　<b>F</b> 换颜色格式　·　<b>S</b> 标注样式　·　<b>Esc</b> 取消<br>
+          （气泡开着时：<b>Ctrl+C</b> 复制译文，<b>Esc</b> 先关气泡，再按一次才取消框选）
         </p>
 
         <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">换快捷键</div>
@@ -128,9 +129,15 @@ class HelpDialog(QDialog):
           唤起框选、按上次区域重截两个键可以分开设置。
         </p>
 
-        <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">翻译</div>
+        <div style="color:#8FB8FF; font-weight:600; margin-top:10px;">翻译（两种显示方式）</div>
         <p style="color:{TEXT}">
-          默认使用免费接口；想更稳更准，可在设置里填自己的大模型 API（OpenAI 兼容，
+          点工具条上的「翻译」或按 <b>T</b>，在 设置 →「7. 翻译 → 显示方式」里可选：<br>
+          <b>选区气泡</b>（默认）：译文直接浮在选中框里，不打断框选；可以拖选局部文字复制，
+          点「复制」复制整段，点「窗口」切到结果窗口看原文；按 <b>Esc</b> 或点气泡外面收起气泡，
+          工具条还留在原处可以继续操作。<br>
+          <b>弹出结果窗口</b>：原来的图文结果窗口，左侧预览图，右侧「文字 / 翻译」两个页签，
+          可编辑、保存 TXT、复制文字 / 图片。<br>
+          翻译默认使用免费接口；想更稳更准，可在设置里填自己的大模型 API（OpenAI 兼容，
           如 DeepSeek）或百度翻译密钥。
         </p>
 

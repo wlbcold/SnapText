@@ -41,6 +41,7 @@ DEFAULTS = {
     "translate": {
         "provider": "auto",       # auto | llm | baidu | google | mymemory
         "target": "smart",        # smart=中英互译 | zh-CN | en | ja | ko
+        "mode": "bubble",         # bubble=选区气泡翻译 | window=弹出结果窗口
         "llm": {"base_url": "", "api_key": "", "model": ""},
         "baidu": {"appid": "", "key": ""},
     },

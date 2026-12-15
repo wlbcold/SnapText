@@ -23,6 +23,7 @@ from .hotkey import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, vk_name
 from .theme import (
     ACCENT, FONT_FAMILY, PANEL_DEFAULT, TEXT, css_rgb, panel_palette,
 )
+from .translate_bubble import TranslateBubble
 from .winutil import foreground_window_rect, window_at
 
 log = logging.getLogger("snaptext")
@@ -340,7 +341,11 @@ class _ToolPanel(QWidget):
         self._btn(row2, "复制图片", "copy", accent=True, tip="Enter / Ctrl+C")
         self._btn(row2, "保存", "save", tip="Ctrl+S")
         self._btn(row2, "提取文字", "ocr", accent=True, tip="T")
-        self._btn(row2, "翻译", "translate", tip="")
+        mode = "bubble" if overlay.translate_mode() == "bubble" else "window"
+        tip = ("T · 当前：选区气泡翻译（在选中框里显示译文，设置里可切换）"
+               if mode == "bubble" else
+               "T · 当前：弹出结果窗口（设置里可切换成选区气泡）")
+        self._btn(row2, "翻译", "translate", tip=tip)
         row2.addSpacing(3)
         self._sep(row2)
         row2.addSpacing(3)
@@ -479,7 +484,8 @@ class _MagnifierHud(QWidget):
     # ---- 位置与内容
     def sync(self, pos: QPoint):
         ov = self.ov
-        if ov._closed or not ov.cfg.get("capture.magnifier", True) or ov._tool:
+        if (ov._closed or not ov.cfg.get("capture.magnifier", True) or ov._tool
+                or (ov._bubble is not None and ov._bubble.isVisible())):
             self.hide()
             return
         r = self.RADIUS
@@ -602,6 +608,8 @@ class CaptureOverlay(QWidget):
     # action 名称, 选区图(QImage), 选区矩形(全局逻辑坐标)
     action = Signal(str, object, object)
     plugin_action = Signal(object, object, object)
+    # 气泡里点「窗口」：选区图, 选区矩形, 原文, 译文, 通道名
+    open_window = Signal(object, object, str, str, str)
 
     def __init__(self, image: QImage, vrect: QRect, scale: float, cfg, plugins,
                  preset: QRect | None = None, focus_rect: QRect | None = None):
@@ -659,6 +667,10 @@ class CaptureOverlay(QWidget):
 
         # 放大镜 + 色值气泡：独立子控件，保证压在工具条上面
         self._mag = _MagnifierHud(self)
+
+        # 选区气泡翻译（懒创建）；_bubble_job 每次发起新翻译 +1，用来丢弃过期回调
+        self._bubble = None
+        self._bubble_job = 0
 
         # 初始：自动选中当前活动窗口（例如你刚在 WorkBuddy 里按的快捷键）
         # focus_rect 由 main 在「抓屏之前」取好：抓屏/显示覆盖层都会改变前台窗口，
@@ -915,6 +927,8 @@ class CaptureOverlay(QWidget):
     def set_tool(self, name: str):
         """切换标注工具（再点一次同一个 = 取消）。"""
         self._commit_text()
+        if self._bubble is not None and self._bubble.isVisible():
+            self.close_translate_bubble()      # 要开始画标注了，先把气泡收起来
         self._tool = "" if self._tool == name else name
         if self._panel:
             self._panel.set_active_tool(self._tool)
@@ -1185,6 +1199,10 @@ class CaptureOverlay(QWidget):
         if self._style_popup is not None and self._style_popup.isVisible():
             self.close_style_popup()
         pos = ev.position().toPoint()
+        # 点到译文气泡之外：先收起气泡，再照常处理这一下
+        if (self._bubble is not None and self._bubble.isVisible()
+                and not self._bubble.geometry().contains(pos)):
+            self.close_translate_bubble()
 
         if self._mode == "selected":
             # 正在用标注工具：在选区内拖动是画标注，不是移动选区
@@ -1412,6 +1430,7 @@ class CaptureOverlay(QWidget):
         self._panel.update_format_text()
         self._panel.update_style_dot()
         self._place_style_popup()
+        self._place_bubble()
         mag = getattr(self, "_mag", None)
         if mag is not None:
             mag.raise_()      # 放大镜/色值气泡永远压在工具条上面
@@ -1440,7 +1459,143 @@ class CaptureOverlay(QWidget):
             return
         self.close_style_popup()
         self._commit_text()
+        if key == "translate" and self.translate_mode() == "bubble":
+            self.start_translate_bubble()
+            return
         self.action.emit(key, self.result_image(), self.selection())
+
+    # ------------------------------------------------------------ 气泡翻译
+    def translate_mode(self) -> str:
+        """翻译结果呈现方式：bubble=选区气泡（默认） | window=弹出结果窗口。"""
+        return ("window" if str(self.cfg.get("translate.mode", "bubble")).lower() == "window"
+                else "bubble")
+
+    def _ensure_bubble(self) -> TranslateBubble:
+        if self._bubble is None:
+            self._bubble = TranslateBubble(self)
+        return self._bubble
+
+    def start_translate_bubble(self):
+        """工具条 / T 键：把「气泡翻译」请求交给主程序（由它驱动 OCR + 翻译）。"""
+        self.action.emit("translate_bubble", self.result_image(), self.selection())
+
+    def begin_translate_bubble(self) -> int:
+        """立刻显示「识别中」气泡，返回本次任务号。"""
+        self._bubble_job += 1
+        token = self._bubble_job
+        b = self._ensure_bubble()
+        b.begin_loading("正在识别文字…")
+        b.show()
+        b.raise_()
+        self._place_bubble()
+        if self._panel is not None and self._panel.isVisible():
+            self._panel.raise_()
+        self._sync_magnifier()      # 气泡显示期间收起放大镜
+        return token
+
+    def bubble_job_current(self, token: int) -> bool:
+        """后台回调回来时判断：这次气泡翻译还是不是「当前这一次」。"""
+        return (not self._closed and token == self._bubble_job
+                and self._bubble is not None and self._bubble.isVisible())
+
+    def bubble_set_stage(self, token: int, stage: str):
+        if not self.bubble_job_current(token):
+            return
+        self._bubble.set_stage(stage)
+        self._place_bubble()
+        self._raise_bubble_stack()
+
+    def bubble_set_result(self, token: int, source: str, translated: str, provider: str = ""):
+        if not self.bubble_job_current(token):
+            return
+        self._bubble.set_result(source, translated, provider)
+        self._place_bubble()
+        self._raise_bubble_stack()
+
+    def bubble_set_error(self, token: int, msg: str):
+        if not self.bubble_job_current(token):
+            return
+        self._bubble.set_error(msg)
+        self._place_bubble()
+        self._raise_bubble_stack()
+
+    def _raise_bubble_stack(self):
+        b = self._bubble
+        if b is None or not b.isVisible():
+            return
+        b.raise_()
+        if (self._panel is not None and self._panel.isVisible()
+                and b.geometry().intersects(self._panel.geometry())):
+            self._panel.raise_()
+
+    def close_translate_bubble(self):
+        """关掉气泡，回到普通选区（冻结画面和工具条都还在）。"""
+        if self._bubble is None or not self._bubble.isVisible():
+            return
+        self._bubble_job += 1      # 让还在路上的识别/翻译回调失效
+        self._bubble.hide()
+        self.update()
+        self._sync_magnifier()
+
+    def open_bubble_in_window(self):
+        """气泡里的「窗口」：把原文 + 已有译文交给结果窗口，不再重复请求翻译。"""
+        b = self._bubble
+        if b is None or not b.isVisible() or not b.has_translation():
+            return
+        image, rect = self.result_image(), self.selection()
+        source, translated, provider = b.source_text(), b.translation_text(), b.provider()
+        self.close_translate_bubble()
+        self.open_window.emit(image, rect, source, translated, provider)
+
+    def _place_bubble(self):
+        """把译文气泡摆进选区里；贴边、选区太小、工具条挡路时自动让位。"""
+        b = self._bubble
+        if b is None or not b.isVisible() or self._sel.isNull():
+            return
+        # 可见区域既要落在真实屏幕上，也不能超出覆盖层自己（否则画出控件边界就看不见了）
+        area = self._visible_area().intersected(self.rect())
+        outer = area.adjusted(8, 8, -8, -8)
+        if outer.width() < 160 or outer.height() < 100:
+            outer = area
+        sel = self._sel
+        max_w = max(220, min(700, outer.width()))
+        w = min(max_w, max(300, min(700, sel.width() - 16)))
+        pref = b.preferred_height(w)
+        # 高度：内容多高就多高（至少 96，能装下标题行 + 一行正文），上限先尽量装在选区里，
+        # 最多 560；选区太矮时允许略超出选区，但不超出屏幕
+        sel_room_h = max(96, sel.height() - 16)
+        max_h = max(96, min(560, outer.height(), sel_room_h))
+        h = max(96, min(pref, max_h))
+        x = sel.left() + 8 if w <= sel.width() - 16 else sel.center().x() - w // 2
+        y = sel.top() + 8 if h <= sel.height() - 16 else sel.center().y() - h // 2
+        x = self._clamp_in(x, w, outer.left(), outer.right())
+        y = self._clamp_in(y, h, outer.top(), outer.bottom())
+        rect = QRect(int(x), int(y), int(w), int(h))
+        # 避开工具条：先上下挪，不行再左右挪；都不行就重叠（随后把工具条提到上面，保证按钮能点）
+        if self._panel is not None and self._panel.isVisible():
+            pg = self._panel.geometry()
+            if rect.intersects(pg):
+                settled = False
+                for cy in (pg.top() - h - 8, pg.bottom() + 8):
+                    cand = QRect(rect.x(), int(cy), rect.width(), rect.height())
+                    if outer.contains(cand):
+                        rect = cand
+                        settled = True
+                        break
+                if not settled:
+                    for cx in (pg.left() - w - 8, pg.right() + 8):
+                        cand = QRect(int(cx), rect.y(), rect.width(), rect.height())
+                        if outer.contains(cand):
+                            rect = cand
+                            break
+        rect.moveLeft(int(self._clamp_in(rect.x(), w, outer.left(), outer.right())))
+        rect.moveTop(int(self._clamp_in(rect.y(), h, outer.top(), outer.bottom())))
+        if b.geometry() != rect:
+            b.setGeometry(rect)
+        b.raise_()
+        if (self._panel is not None and self._panel.isVisible()
+                and rect.intersects(self._panel.geometry())):
+            self._panel.raise_()
 
     # ------------------------------------------------------------ 键盘
     def keyPressEvent(self, ev):
@@ -1452,6 +1607,8 @@ class CaptureOverlay(QWidget):
                 self._commit_text()
             elif self._style_popup is not None and self._style_popup.isVisible():
                 self.close_style_popup()
+            elif self._bubble is not None and self._bubble.isVisible():
+                self.close_translate_bubble()
             elif self._tool:
                 self.set_tool(self._tool)      # 先退出标注模式
             else:
@@ -1464,7 +1621,11 @@ class CaptureOverlay(QWidget):
             if self._text_edit is None:
                 self.on_panel_action("copy")
         elif k == Qt.Key.Key_C and mod & Qt.KeyboardModifier.ControlModifier:
-            self.on_panel_action("copy")
+            if (self._bubble is not None and self._bubble.isVisible()
+                    and self._bubble.has_translation()):
+                self._bubble.copy_translation()
+            else:
+                self.on_panel_action("copy")
         elif k == Qt.Key.Key_S and mod & Qt.KeyboardModifier.ControlModifier:
             self.on_panel_action("save")
         elif k == Qt.Key.Key_C and not mod:
@@ -1495,6 +1656,9 @@ class CaptureOverlay(QWidget):
             return
         self._closed = True
         self._tick.stop()
+        self._bubble_job += 1
+        if self._bubble is not None:
+            self._bubble.hide()
         self.close_style_popup()
         if self._style_save.isActive():
             self._style_save.stop()
@@ -1622,4 +1786,7 @@ class CaptureOverlay(QWidget):
 
     def closeEvent(self, ev):
         self._tick.stop()
+        self._bubble_job += 1
+        if self._bubble is not None:
+            self._bubble.hide()
         super().closeEvent(ev)

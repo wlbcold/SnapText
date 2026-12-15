@@ -36,6 +36,10 @@ TARGETS = [
     ("ja", "日语"),
     ("ko", "韩语"),
 ]
+TRANSLATE_MODES = [
+    ("bubble", "选区气泡（在选中框里直接显示译文）"),
+    ("window", "弹出结果窗口（原文/译文对照，可编辑保存）"),
+]
 FORMATS = [("hex", "HEX · #1A2B3C"), ("rgb", "RGB · rgb(26, 43, 60)"), ("hsl", "HSL")]
 
 # 这些虚拟键本身就是修饰键，不能当"主键"
@@ -418,6 +422,13 @@ class SettingsDialog(QDialog):
         for k, text in TARGETS:
             self.target_combo.addItem(text, k)
         f5.addRow("目标语言：", self.target_combo)
+        self.mode_combo = QComboBox()
+        for k, text in TRANSLATE_MODES:
+            self.mode_combo.addItem(text, k)
+        self.mode_combo.setToolTip(
+            "选区气泡：译文直接浮在选中框里，不打断框选，可复制/选中局部文字；\n"
+            "弹出结果窗口：显示图 + 原文 + 译文，可编辑、保存 TXT。")
+        f5.addRow("显示方式：", self.mode_combo)
         self.llm_base = QLineEdit()
         self.llm_base.setPlaceholderText("https://api.openai.com/v1 或 https://api.deepseek.com/v1")
         self.llm_key = QLineEdit()
@@ -547,6 +558,7 @@ class SettingsDialog(QDialog):
         self.cb_strip.setChecked(bool(c.get("ocr.strip_cjk_spaces", True)))
         self._select(self.provider_combo, c.get("translate.provider", "auto"))
         self._select(self.target_combo, c.get("translate.target", "smart"))
+        self._select(self.mode_combo, c.get("translate.mode", "bubble"))
         self.llm_base.setText(c.get("translate.llm.base_url", ""))
         self.llm_key.setText(c.get("translate.llm.api_key", ""))
         self.llm_model.setText(c.get("translate.llm.model", ""))
@@ -696,6 +708,7 @@ class SettingsDialog(QDialog):
         c.set("ocr.strip_cjk_spaces", self.cb_strip.isChecked())
         c.set("translate.provider", self.provider_combo.currentData())
         c.set("translate.target", self.target_combo.currentData())
+        c.set("translate.mode", self.mode_combo.currentData())
         c.set("translate.llm.base_url", self.llm_base.text().strip())
         c.set("translate.llm.api_key", self.llm_key.text().strip())
         c.set("translate.llm.model", self.llm_model.text().strip())

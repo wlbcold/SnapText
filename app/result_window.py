@@ -253,6 +253,13 @@ class ResultWindow(QDialog):
 
         self.app.ocr_request(self.image, done, fail)
 
+    def set_translation(self, text: str, provider: str = ""):
+        """直接填入已有译文（气泡翻译切到窗口时用，不重复请求）。"""
+        self.trans_view.setPlainText(text or "")
+        self.trans_meta.setText(f"来源通道：{provider}" if provider else "翻译完成")
+        self.tabs.setCurrentIndex(1)
+        self.set_status("翻译完成", "ok")
+
     def do_translate(self, switch=True):
         text = self.current_text()
         if not text:

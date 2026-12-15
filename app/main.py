@@ -193,6 +193,7 @@ class SnapTextApp(QObject):
                             preset=preset, focus_rect=focus_rect)
         ov.action.connect(self._on_overlay_action)
         ov.plugin_action.connect(self._on_overlay_plugin)
+        ov.open_window.connect(self._on_bubble_open_window)
         self._overlay = ov
         ov.show()
         ov.raise_()
@@ -243,9 +244,14 @@ class SnapTextApp(QObject):
 
         # 记住这块区域（供「按上次区域重截」），并留一份历史
         self._remember_rect(rect)
-        if name in ("copy", "save", "ocr", "translate"):
+        if name in ("copy", "save", "ocr", "translate", "translate_bubble"):
             # 写 PNG 可能有点重，放后台，别卡界面
             run_bg(lambda im=image: self.history.add(im))
+
+        # 气泡翻译：不关闭覆盖层，结果直接显示在选区里
+        if name == "translate_bubble":
+            self.translate_in_bubble(image)
+            return
 
         # 除了取色，其余动作都把冻结画面收起来，避免挡住后面的窗口
         self._dispose_overlay()
@@ -384,7 +390,7 @@ class SnapTextApp(QObject):
 
     # ------------------------------------------------------------ 结果窗口
     def open_result(self, image: QImage, rect: QRect, text: str | None = None,
-                    auto_translate: bool = False):
+                    auto_translate: bool = False, translation=None):
         win = ResultWindow(self, image)
         win.finished.connect(
             lambda _r, w=win: self._results.remove(w) if w in self._results else None)
@@ -395,7 +401,9 @@ class SnapTextApp(QObject):
 
         if text is not None:
             win.set_text(text)
-            if auto_translate and text:
+            if translation is not None:
+                win.set_translation(translation[0], translation[1])
+            elif auto_translate and text:
                 win.do_translate()
             return
 
@@ -413,6 +421,60 @@ class SnapTextApp(QObject):
             win.set_status(f"识别失败：{msg}", "err")
 
         self.ocr_request(image, done, fail)
+
+    # ------------------------------------------------------------ 气泡翻译
+    def translate_in_bubble(self, image: QImage):
+        """选区气泡模式：覆盖层保持不动，OCR + 翻译完成后把译文填进气泡。"""
+        ov = self._overlay
+        if ov is None or image is None or image.isNull():
+            return
+        token = ov.begin_translate_bubble()
+
+        def current() -> bool:
+            try:
+                return (self._overlay is ov and not ov._closed
+                        and ov.bubble_job_current(token))
+            except RuntimeError:      # 覆盖层已被销毁
+                return False
+
+        def ocr_ok(text, lines=None):
+            if not current():
+                return
+            text = (text or "").strip()
+            if not text:
+                ov.bubble_set_error(token, "没有识别到可翻译的文字")
+                return
+            ov.bubble_set_stage(token, "正在翻译…")
+
+            def job():
+                from .translate import translate
+                return translate(text, self.cfg.get("translate") or {})
+
+            def tr_ok(result):
+                if not current():
+                    return
+                out, provider = result
+                ov.bubble_set_result(token, text, out, provider)
+
+            def tr_err(msg):
+                if not current():
+                    return
+                ov.bubble_set_error(token, str(msg))
+
+            run_bg(job, tr_ok, tr_err)
+
+        def ocr_err(msg):
+            if not current():
+                return
+            ov.bubble_set_error(token, f"识别失败：{msg}")
+
+        self.ocr_request(image, ocr_ok, ocr_err)
+
+    def _on_bubble_open_window(self, image, rect, source, translated, provider):
+        """气泡里点「窗口」：收起覆盖层，用结果窗口展示（译文不重复请求）。"""
+        self._dispose_overlay()
+        self.open_result(image, rect, text=source,
+                         translation=(translated, provider))
 
     # ------------------------------------------------------------ 设置 / 帮助
     def open_settings(self):
