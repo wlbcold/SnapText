@@ -2,12 +2,12 @@
 
 和「弹出结果窗口」是两个并列模式（translate.mode = bubble | window）。
 卡片做成覆盖层的子控件，跟随「工具条外观」配色（浅底自动深字），
-支持选中复制局部文字、复制整段译文、一键切回结果窗口查看原文。
+支持选中复制局部文字、右键菜单复制选区 / 整段译文、一键切回结果窗口查看原文。
 """
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath, QPen, QTextOption
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QMenu, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .theme import FONT_FAMILY, PANEL_DEFAULT, css_rgb, panel_palette
@@ -41,6 +41,7 @@ class TranslateBubble(QWidget):
         self._drag_press = None
         self._drag_origin = None
         self._dragging = False
+        self._menu = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 10, 12, 12)
@@ -120,6 +121,12 @@ class TranslateBubble(QWidget):
         self._copy_timer.setSingleShot(True)
         self._copy_timer.setInterval(1200)
         self._copy_timer.timeout.connect(self._reset_copy_btn)
+
+        # 右键事件统一由气泡接住：否则 QTextBrowser 的右键按下会一路冒到覆盖层，
+        # 触发「右键取消框选」，用户只是想复制选中的文字却整块截图没了。
+        for w in (self, self._head, self.title, self.status, self.body,
+                  self.body.viewport(), self.btn_copy, self.btn_window, self.btn_close):
+            w.installEventFilter(self)
 
         self._set_actions_enabled(False, False)
 
@@ -243,6 +250,86 @@ class TranslateBubble(QWidget):
 
     def _reset_copy_btn(self):
         self.btn_copy.setText("复制")
+
+    # ------------------------------------------------------------ 右键菜单
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            if ev.button() == Qt.MouseButton.RightButton:
+                # 只吃掉右键，不让它传到覆盖层；菜单在随后的 ContextMenu 事件里弹
+                ev.accept()
+                return True
+        elif t == QEvent.Type.ContextMenu:
+            self._show_context_menu(ev.globalPos())
+            ev.accept()
+            return True
+        return super().eventFilter(obj, ev)
+
+    def selected_text(self) -> str:
+        """正文里当前选中的文字（QTextCursor 用段落分隔符 U+2029，换回换行）。"""
+        return (self.body.textCursor().selectedText()
+                .replace("\u2029", "\n").replace("\u2028", "\n"))
+
+    def copy_selection(self):
+        text = self.selected_text()
+        if not text:
+            return
+        QGuiApplication.clipboard().setText(text)
+        self.status.setText("已复制选中文字")
+        self._copy_timer.start()
+
+    def _build_context_menu(self) -> QMenu:
+        pal = self.pal
+        m = QMenu(self)
+        m.setStyleSheet(
+            f"QMenu {{ background:{css_rgb(pal['bg'])};"
+            f" border:1px solid {css_rgb(pal['border'])}; border-radius:8px; padding:6px; }}"
+            f"QMenu::item {{ padding:7px 24px 7px 16px; border-radius:5px;"
+            f" color:{css_rgb(pal['text'])}; font-family:'{FONT_FAMILY}'; font-size:12px; }}"
+            f"QMenu::item:selected {{ background:{css_rgb(pal['accent'])};"
+            f" color:{css_rgb(pal['bg'])}; }}"
+            f"QMenu::item:disabled {{ color:{css_rgb(pal['sub'])}; }}"
+            f"QMenu::separator {{ height:1px; background:{css_rgb(pal['sep'])};"
+            f" margin:5px 8px; }}"
+        )
+        sel = self.selected_text()
+        if sel:
+            act_sel = m.addAction(f"复制选中文字（{len(sel)} 字）")
+            act_sel.triggered.connect(self.copy_selection)
+        else:
+            act_sel = m.addAction("复制选中文字")
+            act_sel.setEnabled(False)
+
+        has_tr = self.has_translation()
+        act_all = m.addAction("复制全部译文")
+        act_all.setEnabled(has_tr)
+        act_all.triggered.connect(self.copy_translation)
+
+        act_select_all = m.addAction("全选译文")
+        act_select_all.setEnabled(has_tr)
+        act_select_all.triggered.connect(self.body.selectAll)
+
+        m.addSeparator()
+        act_win = m.addAction("在结果窗口打开…")
+        act_win.setEnabled(has_tr)
+        act_win.triggered.connect(self.overlay.open_bubble_in_window)
+
+        m.addSeparator()
+        act_close = m.addAction("关闭气泡")
+        act_close.triggered.connect(self.overlay.close_translate_bubble)
+        return m
+
+    def _show_context_menu(self, global_pos):
+        if self._menu is not None and self._menu.isVisible():
+            self._menu.close()
+        m = self._build_context_menu()
+        m.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._menu = m
+        m.aboutToHide.connect(self._on_menu_hidden)
+        m.popup(global_pos)
+
+    def _on_menu_hidden(self):
+        self._menu = None
 
     # ------------------------------------------------------------ 拖动
     def _in_header(self, pos) -> bool:
