@@ -17,6 +17,7 @@ class TranslateBubble(QWidget):
     """覆盖层里的译文气泡卡片（由 CaptureOverlay 负责定位与显示）。"""
 
     HEADER_H = 26
+    DRAG_TIP = "按住标题栏拖动气泡，可挪开和原文对照；双击回到默认位置"
 
     def __init__(self, overlay):
         super().__init__(overlay)
@@ -36,6 +37,10 @@ class TranslateBubble(QWidget):
         self._provider = ""
         self._loading = False
         self._error = ""
+        # 拖动状态：按住标题栏可把气泡挪到任意位置，方便和原文对照
+        self._drag_press = None
+        self._drag_origin = None
+        self._dragging = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 10, 12, 12)
@@ -46,12 +51,16 @@ class TranslateBubble(QWidget):
         head.setSpacing(4)
 
         self.title = QLabel("翻译")
+        self.title.setToolTip(self.DRAG_TIP)
+        self.title.setCursor(Qt.CursorShape.OpenHandCursor)
         self.title.setStyleSheet(
             f"color:{css_rgb(self.pal['accent'])}; font-family:'{FONT_FAMILY}';"
             f" font-size:13px; font-weight:600; background:transparent;")
         head.addWidget(self.title)
 
         self.status = QLabel("")
+        self.status.setToolTip(self.DRAG_TIP)
+        self.status.setCursor(Qt.CursorShape.OpenHandCursor)
         self.status.setStyleSheet(
             f"color:{css_rgb(self.pal['sub'])}; font-family:'{FONT_FAMILY}';"
             f" font-size:11px; background:transparent;")
@@ -75,6 +84,8 @@ class TranslateBubble(QWidget):
         self._head.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._head.setLayout(head)
         self._head.setFixedHeight(self.HEADER_H)
+        self._head.setToolTip(self.DRAG_TIP)
+        self._head.setCursor(Qt.CursorShape.OpenHandCursor)
         root.addWidget(self._head)
 
         self.body = QTextBrowser(self)
@@ -146,7 +157,7 @@ class TranslateBubble(QWidget):
         self._provider = ""
         self.title.setText("翻译")
         self.status.setText(stage)
-        self.status.setToolTip("")
+        self.status.setToolTip(self.DRAG_TIP)
         self.body.setPlainText("正在识别选区里的文字…")
         self._set_actions_enabled(False, False)
         self._reset_copy_btn()
@@ -166,7 +177,7 @@ class TranslateBubble(QWidget):
         self.title.setText("翻译")
         meta = f"{provider} · {len(self._source)} 字" if provider else f"{len(self._source)} 字"
         self.status.setText(meta)
-        self.status.setToolTip(self._source[:600])
+        self.status.setToolTip(self.DRAG_TIP + "\n\n原文预览：\n" + self._source[:600])
         self.body.setPlainText(self._translated)
         self.body.verticalScrollBar().setValue(0)
         self._set_actions_enabled(True, True)
@@ -180,7 +191,7 @@ class TranslateBubble(QWidget):
         self._provider = ""
         self.title.setText("翻译")
         self.status.setText("失败")
-        self.status.setToolTip("")
+        self.status.setToolTip(self.DRAG_TIP)
         text = f"翻译失败：{self._error}"
         if "所有翻译通道都失败" not in self._error and "识别" not in self._error:
             text += "\n\n可点工具条上的「翻译」重试，或在设置里换通道 / 填 API Key。"
@@ -233,6 +244,59 @@ class TranslateBubble(QWidget):
     def _reset_copy_btn(self):
         self.btn_copy.setText("复制")
 
+    # ------------------------------------------------------------ 拖动
+    def _in_header(self, pos) -> bool:
+        """标题栏区域（含上边距）：只有这里按下才拖动，正文里仍然是选字。"""
+        return pos.y() <= 10 + self.HEADER_H + 4
+
+    def _set_drag_cursor(self, dragging: bool):
+        shape = (Qt.CursorShape.ClosedHandCursor if dragging
+                 else Qt.CursorShape.OpenHandCursor)
+        for w in (self, self._head, self.title, self.status):
+            w.setCursor(shape)
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton and self._in_header(ev.position()):
+            self._drag_press = ev.globalPosition().toPoint()
+            self._drag_origin = self.geometry().topLeft()
+            self._dragging = True
+            self._set_drag_cursor(True)
+            self.update()
+            ev.accept()
+            return
+        if ev.button() == Qt.MouseButton.LeftButton:
+            # 点在卡片留白 / 正文边缘：吃掉事件，别透传到覆盖层变成「拖动选区」
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._dragging and self._drag_press is not None:
+            delta = ev.globalPosition().toPoint() - self._drag_press
+            self.overlay.drag_bubble_to(self._drag_origin + delta)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._dragging and ev.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self._drag_press = None
+            self._drag_origin = None
+            self._set_drag_cursor(False)
+            self.update()
+            self.overlay.finish_bubble_drag()
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton and self._in_header(ev.position()):
+            self.overlay.reset_bubble_position()
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)
+
     # ------------------------------------------------------------ 绘制
     def paintEvent(self, _ev):
         p = QPainter(self)
@@ -240,6 +304,6 @@ class TranslateBubble(QWidget):
         path = QPainterPath()
         path.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
         p.fillPath(path, self.pal["bg"])
-        p.setPen(QPen(self.pal["border"], 1))
+        p.setPen(QPen(self.pal["accent"] if self._dragging else self.pal["border"], 1))
         p.drawPath(path)
         p.end()

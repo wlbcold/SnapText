@@ -671,6 +671,7 @@ class CaptureOverlay(QWidget):
         # 选区气泡翻译（懒创建）；_bubble_job 每次发起新翻译 +1，用来丢弃过期回调
         self._bubble = None
         self._bubble_job = 0
+        self._bubble_moved = False      # 用户是否手动拖过气泡（拖过就不再自动归位）
 
         # 初始：自动选中当前活动窗口（例如你刚在 WorkBuddy 里按的快捷键）
         # focus_rect 由 main 在「抓屏之前」取好：抓屏/显示覆盖层都会改变前台窗口，
@@ -1483,6 +1484,7 @@ class CaptureOverlay(QWidget):
         """立刻显示「识别中」气泡，返回本次任务号。"""
         self._bubble_job += 1
         token = self._bubble_job
+        self._bubble_moved = False      # 新的一次翻译：气泡回到默认位置
         b = self._ensure_bubble()
         b.begin_loading("正在识别文字…")
         b.show()
@@ -1547,8 +1549,35 @@ class CaptureOverlay(QWidget):
         self.close_translate_bubble()
         self.open_window.emit(image, rect, source, translated, provider)
 
+    # ---- 气泡拖动：用户按住标题栏挪位置（对照原文用），位置夹在可见区域内
+    def drag_bubble_to(self, top_left: QPoint):
+        b = self._bubble
+        if b is None or not b.isVisible():
+            return
+        outer = self._visible_area().intersected(self.rect()).adjusted(8, 8, -8, -8)
+        if outer.width() < b.width() or outer.height() < b.height():
+            outer = self._visible_area().intersected(self.rect())
+        x = self._clamp_in(top_left.x(), b.width(), outer.left(), outer.right())
+        y = self._clamp_in(top_left.y(), b.height(), outer.top(), outer.bottom())
+        self._bubble_moved = True
+        if b.x() != int(x) or b.y() != int(y):
+            b.move(int(x), int(y))
+
+    def finish_bubble_drag(self):
+        if self._bubble is not None and self._bubble.isVisible():
+            self._bubble_moved = True
+            self._raise_bubble_stack()
+
+    def reset_bubble_position(self):
+        """双击气泡标题栏：回到自动摆放的默认位置。"""
+        self._bubble_moved = False
+        self._place_bubble()
+
     def _place_bubble(self):
-        """把译文气泡摆进选区里；贴边、选区太小、工具条挡路时自动让位。"""
+        """把译文气泡摆进选区里；贴边、选区太小、工具条挡路时自动让位。
+
+        如果用户手动拖过气泡（_bubble_moved），保持用户放的位置，只做边界夹取。
+        """
         b = self._bubble
         if b is None or not b.isVisible() or self._sel.isNull():
             return
@@ -1566,30 +1595,36 @@ class CaptureOverlay(QWidget):
         sel_room_h = max(96, sel.height() - 16)
         max_h = max(96, min(560, outer.height(), sel_room_h))
         h = max(96, min(pref, max_h))
-        x = sel.left() + 8 if w <= sel.width() - 16 else sel.center().x() - w // 2
-        y = sel.top() + 8 if h <= sel.height() - 16 else sel.center().y() - h // 2
-        x = self._clamp_in(x, w, outer.left(), outer.right())
-        y = self._clamp_in(y, h, outer.top(), outer.bottom())
-        rect = QRect(int(x), int(y), int(w), int(h))
-        # 避开工具条：先上下挪，不行再左右挪；都不行就重叠（随后把工具条提到上面，保证按钮能点）
-        if self._panel is not None and self._panel.isVisible():
-            pg = self._panel.geometry()
-            if rect.intersects(pg):
-                settled = False
-                for cy in (pg.top() - h - 8, pg.bottom() + 8):
-                    cand = QRect(rect.x(), int(cy), rect.width(), rect.height())
-                    if outer.contains(cand):
-                        rect = cand
-                        settled = True
-                        break
-                if not settled:
-                    for cx in (pg.left() - w - 8, pg.right() + 8):
-                        cand = QRect(int(cx), rect.y(), rect.width(), rect.height())
+        if self._bubble_moved and b.width() > 0:
+            # 保留用户拖到的位置；尺寸随内容变化时以左上角为锚点，超出屏幕再夹回来
+            x = self._clamp_in(b.x(), w, outer.left(), outer.right())
+            y = self._clamp_in(b.y(), h, outer.top(), outer.bottom())
+            rect = QRect(int(x), int(y), int(w), int(h))
+        else:
+            x = sel.left() + 8 if w <= sel.width() - 16 else sel.center().x() - w // 2
+            y = sel.top() + 8 if h <= sel.height() - 16 else sel.center().y() - h // 2
+            x = self._clamp_in(x, w, outer.left(), outer.right())
+            y = self._clamp_in(y, h, outer.top(), outer.bottom())
+            rect = QRect(int(x), int(y), int(w), int(h))
+            # 避开工具条：先上下挪，不行再左右挪；都不行就重叠（随后把工具条提到上面，保证按钮能点）
+            if self._panel is not None and self._panel.isVisible():
+                pg = self._panel.geometry()
+                if rect.intersects(pg):
+                    settled = False
+                    for cy in (pg.top() - h - 8, pg.bottom() + 8):
+                        cand = QRect(rect.x(), int(cy), rect.width(), rect.height())
                         if outer.contains(cand):
                             rect = cand
+                            settled = True
                             break
-        rect.moveLeft(int(self._clamp_in(rect.x(), w, outer.left(), outer.right())))
-        rect.moveTop(int(self._clamp_in(rect.y(), h, outer.top(), outer.bottom())))
+                    if not settled:
+                        for cx in (pg.left() - w - 8, pg.right() + 8):
+                            cand = QRect(int(cx), rect.y(), rect.width(), rect.height())
+                            if outer.contains(cand):
+                                rect = cand
+                                break
+            rect.moveLeft(int(self._clamp_in(rect.x(), w, outer.left(), outer.right())))
+            rect.moveTop(int(self._clamp_in(rect.y(), h, outer.top(), outer.bottom())))
         if b.geometry() != rect:
             b.setGeometry(rect)
         b.raise_()

@@ -23,6 +23,8 @@
 > 首次运行若弹出蓝色 SmartScreen 提示 → 「更多信息」→「仍要运行」（个人程序没有数字签名）。
 > `SnapText.exe` 必须和 `_internal`、`plugins` 两个文件夹放在一起，**不能单独拷走**。
 > 配置存在 `%APPDATA%\SnapText`，截图默认存 `图片\SnapText`，升级时直接覆盖解压即可，配置不丢。
+>
+> **卸载**：双击文件夹里的 `卸载 SnapText.exe`，或托盘右键 →「卸载 SnapText…」（关闭程序、取消开机自启、删除程序文件夹，并可选择是否删除配置 / 历史 / 截图）。
 
 ### 方式 2：从源码运行（开发者）
 
@@ -117,6 +119,7 @@ python run.pyw
 选区气泡里：
 
 - 卡片背景跟随「工具条外观」的配色（浅底自动深字），不透明底不会被底下的字透上来干扰阅读；
+- **按住气泡标题栏可以拖动到任意位置**（会夹在屏幕可见范围内），方便挪开和原文对照；双击标题栏回到默认位置；
 - 点 `复制` 复制整段译文，也可以直接用鼠标**拖选其中几个词**再 `Ctrl+C`；
 - 点 `窗口` 切到结果窗口（原文 + 已有译文一起带过去，不会重复请求翻译）；
 - 按 `Esc` 或点气泡外面收起气泡，选区和工具条还在；再按一次 `Esc` 才取消框选；
@@ -265,6 +268,8 @@ snaptext/
 │  └─ pin_window.py    贴图窗口
 ├─ plugins/         插件（可自由增删）
 ├─ run.pyw          源码入口
+├─ uninstall.pyw    卸载程序源码（目录里的「卸载 SnapText.exe」）
+├─ Uninstaller.spec 卸载程序打包配置
 └─ dist/SnapText/   打包成品
 ```
 
@@ -315,9 +320,11 @@ xcopy /E /I plugins dist\SnapText\plugins
 ```bash
 pip install pyinstaller
 pyinstaller SnapText.spec --noconfirm
+pyinstaller Uninstaller.spec --distpath dist_new_uninst --workpath build/uninst --noconfirm
+copy "dist_new_uninst\卸载 SnapText.exe" "dist\SnapText\卸载 SnapText.exe"
 ```
 
-产物在 `dist/SnapText/`（onedir 模式），把整个文件夹压成 zip 即可分发。
+产物在 `dist/SnapText/`（onedir 模式），把整个文件夹压成 zip 即可分发；`卸载 SnapText.exe` 要一起放在 SnapText 文件夹里（单文件、不依赖 Qt）。
 `SnapText.exe --selftest` 会跑一遍自检（快捷键注册、抓屏、OCR、翻译、二维码、插件），
 结果写到 `%APPDATA%\SnapText\selftest.txt`。
 

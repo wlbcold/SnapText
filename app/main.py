@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, QTimer, QUrl, Qt
+from PySide6.QtCore import QObject, QProcess, QRect, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
@@ -138,6 +138,9 @@ class SnapTextApp(QObject):
         self.act_startup.triggered.connect(self._toggle_startup)
         act_help = menu.addAction("使用说明")
         act_help.triggered.connect(self.show_help)
+        menu.addSeparator()
+        self.act_uninstall = menu.addAction("卸载 SnapText…")
+        self.act_uninstall.triggered.connect(self.launch_uninstaller)
         menu.addSeparator()
         act_quit = menu.addAction("退出 SnapText")
         act_quit.triggered.connect(self.quit)
@@ -518,6 +521,19 @@ class SnapTextApp(QObject):
         dlg.exec()
 
     # ------------------------------------------------------------ 退出
+    def launch_uninstaller(self):
+        """托盘菜单「卸载 SnapText…」：交给同目录的卸载程序，自己先干净退出。"""
+        from .paths import app_root
+
+        exe = app_root() / "卸载 SnapText.exe"
+        if not exe.exists():
+            self.toast("没找到「卸载 SnapText.exe」，请确认它和 SnapText.exe 在同一个文件夹")
+            return
+        ok = QProcess.startDetached(str(exe), [])
+        if not ok:
+            self.toast("启动卸载程序失败，请直接双击「卸载 SnapText.exe」")
+        # 不在这里退出：等用户在卸载程序里确认后，由它来关闭本程序（点取消则继续用）
+
     def quit(self):
         QTimer.singleShot(1500, lambda: os._exit(0))
         for hk in (self.hotkey, self.hotkey_repeat):
